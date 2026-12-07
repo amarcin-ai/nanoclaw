@@ -33,11 +33,43 @@ import {
   type SpectrumApp,
   type SpectrumMessage,
   type SpectrumSpace,
+  withLocalShims,
 } from './imessage.js';
+import { createChatSdkBridge } from './chat-sdk-bridge.js';
+import type { Adapter } from 'chat';
 
 // ---------------------------------------------------------------------------
 // Pure helpers
 // ---------------------------------------------------------------------------
+
+describe('withLocalShims (local backend)', () => {
+  // Mirrors chat-adapter-imessage@0.1.1: imessage:<chatGuid> threads, no openDM,
+  // no channelIdFromThreadId.
+  function communityAdapter(): Adapter {
+    return {
+      name: 'imessage',
+      encodeThreadId: ({ chatGuid }: { chatGuid: string }) => `imessage:${chatGuid}`,
+      decodeThreadId: (threadId: string) => {
+        if (!threadId.startsWith('imessage:')) throw new Error(`Invalid iMessage thread ID: ${threadId}`);
+        return { chatGuid: threadId.slice('imessage:'.length) };
+      },
+    } as unknown as Adapter;
+  }
+
+  it('resolves a DM to the same platform id inbound DMs are stored under', async () => {
+    const bridge = createChatSdkBridge({ adapter: withLocalShims(communityAdapter()), supportsThreads: false });
+    expect(bridge.openDM).toBeDefined();
+    // Inbound DMs land as imessage:<handle>; ensureUserDm must find that row, not mint a bare one.
+    await expect(bridge.openDM!('+15555550123')).resolves.toBe('imessage:+15555550123');
+  });
+
+  it('keeps an adapter-provided openDM', async () => {
+    const raw = communityAdapter() as Adapter & { openDM: (h: string) => Promise<string> };
+    raw.openDM = async (h) => `imessage:native-${h}`;
+    const bridge = createChatSdkBridge({ adapter: withLocalShims(raw), supportsThreads: false });
+    await expect(bridge.openDM!('a@b.c')).resolves.toBe('imessage:native-a@b.c');
+  });
+});
 
 describe('phoneTargetFromSpaceId', () => {
   it('returns a bare E.164 number as-is', () => {

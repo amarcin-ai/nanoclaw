@@ -866,6 +866,22 @@ function pickBackend(env: Record<string, string | undefined>): Backend | null {
 }
 
 /**
+ * Fill in what the community local adapter leaves out:
+ * - channelIdFromThreadId: identity, so platform ids stay `imessage:<chatGuid>`.
+ * - openDM: without it, ensureUserDm falls back to the bare handle. That
+ *   handle misses the `imessage:<handle>` row inbound DMs created, mints a
+ *   duplicate, and decodeThreadId then rejects it, so approval cards and
+ *   other host-initiated DMs never arrive. A DM's chat guid is its handle,
+ *   so encode it the same way inbound does.
+ */
+export function withLocalShims(raw: Adapter): Adapter {
+  return Object.assign(raw, {
+    channelIdFromThreadId: (threadId: string) => threadId,
+    openDM: raw.openDM ?? (async (handle: string) => raw.encodeThreadId({ chatGuid: handle })),
+  });
+}
+
+/**
  * Build the local backend: the Chat SDK bridge over `chat-adapter-imessage`,
  * reading this Mac's signed-in iMessage account. The package is pulled via a
  * non-literal dynamic specifier so tsc never resolves it and the barrel
@@ -883,9 +899,7 @@ async function createLocalAdapter(): Promise<ChannelAdapter> {
       { cause: err },
     );
   }
-  const raw = mod.createiMessageAdapter({ local: true });
-  // The community adapter omits channelIdFromThreadId; polyfill an identity fn.
-  const adapter = Object.assign(raw, { channelIdFromThreadId: (threadId: string) => threadId });
+  const adapter = withLocalShims(mod.createiMessageAdapter({ local: true }));
   return createChatSdkBridge({
     adapter,
     concurrency: 'concurrent',
