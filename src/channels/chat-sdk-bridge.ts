@@ -1211,7 +1211,14 @@ export function createChatSdkBridge(config: ChatSdkBridgeConfig): ChannelAdapter
       }
 
       if (content.operation === 'reaction' && content.messageId && content.emoji) {
-        await adapter.addReaction(tid, content.messageId as string, content.emoji as string);
+        try {
+          await adapter.addReaction(tid, content.messageId as string, content.emoji as string);
+        } catch (err) {
+          // Retrying can't help an adapter that has no reactions; drop it so
+          // the row isn't retried and then marked failed.
+          if (!isNotImplemented(err)) throw err;
+          log.warn('Reaction dropped: this channel does not support reactions', { adapter: adapter.name });
+        }
         return;
       }
 
@@ -1455,6 +1462,14 @@ export function createChatSdkBridge(config: ChatSdkBridgeConfig): ChannelAdapter
   }
 
   return bridge;
+}
+
+/**
+ * Chat SDK's NotImplementedError, matched by code so a copy of `chat` bundled
+ * by the adapter is recognized too.
+ */
+function isNotImplemented(err: unknown): boolean {
+  return isRecord(err) && err.code === 'NOT_IMPLEMENTED';
 }
 
 /** Only the clicker sees it; nothing is posted where the channel has no private message (no DM fallback). */

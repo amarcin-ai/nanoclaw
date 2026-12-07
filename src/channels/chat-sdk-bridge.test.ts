@@ -11,6 +11,7 @@ import {
   Field,
   Fields,
   LinkButton,
+  NotImplementedError,
   Table,
   type Adapter,
   type AdapterPostableMessage,
@@ -366,6 +367,51 @@ describe('createChatSdkBridge.setup — webhook route and state namespace', () =
     const rows = await getDb().all<{ thread_id: string }>('SELECT thread_id FROM chat_sdk_subscriptions');
     expect(rows.map((r) => r.thread_id)).toEqual(['slack:T9']);
     await bridge.teardown();
+  });
+});
+
+describe('createChatSdkBridge.deliver — reactions', () => {
+  const reaction = { kind: 'chat', content: { operation: 'reaction', messageId: 'm-1', emoji: 'thumbs_up' } };
+
+  it('forwards a reaction to the adapter', async () => {
+    const calls: unknown[][] = [];
+    const bridge = createChatSdkBridge({
+      adapter: stubAdapter({
+        addReaction: async (...args: unknown[]) => {
+          calls.push(args);
+        },
+      } as Partial<Adapter>),
+      supportsThreads: false,
+    });
+    await expect(bridge.deliver('stub:chat', null, reaction)).resolves.toBeUndefined();
+    expect(calls).toEqual([['stub:chat', 'm-1', 'thumbs_up']]);
+  });
+
+  it('drops a reaction the adapter does not implement instead of failing delivery', async () => {
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+    const bridge = createChatSdkBridge({
+      adapter: stubAdapter({
+        addReaction: async () => {
+          throw new NotImplementedError('addReaction is not supported in local mode', 'addReaction');
+        },
+      }),
+      supportsThreads: false,
+    });
+    await expect(bridge.deliver('stub:chat', null, reaction)).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('does not support reactions'), expect.anything());
+    warn.mockRestore();
+  });
+
+  it('still surfaces other reaction errors so delivery retries them', async () => {
+    const bridge = createChatSdkBridge({
+      adapter: stubAdapter({
+        addReaction: async () => {
+          throw new Error('rate limited');
+        },
+      }),
+      supportsThreads: false,
+    });
+    await expect(bridge.deliver('stub:chat', null, reaction)).rejects.toThrow('rate limited');
   });
 });
 
