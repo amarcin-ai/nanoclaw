@@ -46,6 +46,7 @@
  * adapter only when a backend is configured, and setup() throws a clear
  * "run /add-imessage" error if the selected backend's SDK is missing.
  */
+import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -455,14 +456,54 @@ export function appendMediaFailureNote(text: string, failures: string[]): string
 }
 
 // ---------------------------------------------------------------------------
+// Messages.app probe (local backend)
+// ---------------------------------------------------------------------------
+
+const MESSAGES_PROBE_TTL_MS = 5000;
+
+/** `pgrep` for Messages.app in this user's session (another user's copy cannot send for us). */
+function pgrepMessages(): boolean {
+  try {
+    execFileSync('pgrep', ['-x', '-U', String(os.userInfo().uid), 'Messages'], { stdio: 'ignore', timeout: 2000 });
+    return true;
+    // eslint-disable-next-line no-catch-all/no-catch-all -- pgrep exits 1 for no match; any failure means we cannot send
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether Messages.app is running. The local provider sends through it
+ * (imessage-kit refuses with "Messages app is not running"), so while it is
+ * down the channel cannot deliver. Cached briefly, because delivery and
+ * status ask on every poll.
+ */
+export function createMessagesAppProbe(
+  run: () => boolean = pgrepMessages,
+  ttlMs = MESSAGES_PROBE_TTL_MS,
+  now: () => number = Date.now,
+): () => boolean {
+  let cache: { value: boolean; expires: number } | null = null;
+  return () => {
+    const t = now();
+    if (cache && t < cache.expires) return cache.value;
+    const value = run();
+    cache = { value, expires: t + ttlMs };
+    return value;
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Adapter
 // ---------------------------------------------------------------------------
 
 export function createPhotonAdapter(
   config: PhotonConfig,
-  deps: { loadSpectrum?: SpectrumLoader } = {},
+  deps: { loadSpectrum?: SpectrumLoader; messagesAppRunning?: () => boolean } = {},
 ): ChannelAdapter {
   const local = config.backend === 'local';
+  // Local sends need Messages.app; hosted sends go through Photon.
+  const messagesAppRunning = local ? (deps.messagesAppRunning ?? createMessagesAppProbe()) : null;
   const loadSpectrum = deps.loadSpectrum ?? (local ? localLoader : defaultLoader);
   // The local provider sends text, attachments and contacts only (no markdown,
   // read receipts, typing or tapbacks); it throws UnsupportedError for the rest.
@@ -777,7 +818,7 @@ export function createPhotonAdapter(
     },
 
     isConnected(): boolean {
-      return connected;
+      return connected && (messagesAppRunning ? messagesAppRunning() : true);
     },
 
     async deliver(platformId: string, _threadId: string | null, message: OutboundMessage): Promise<string | undefined> {

@@ -19,6 +19,7 @@ import {
   appendMediaFailureNote,
   attachmentFilename,
   chunkText,
+  createMessagesAppProbe,
   createPhotonAdapter,
   localDmAddress,
   normalizeContent,
@@ -1167,6 +1168,43 @@ describe('local adapter (mocked SDK)', () => {
     );
     return { ...fake, spectrumOpts, created };
   }
+
+  it('reports disconnected while Messages.app is not running', async () => {
+    const { sdk } = makeLocalSdk();
+    let running = true;
+    const adapter = createPhotonAdapter(LOCAL, { loadSpectrum: async () => sdk, messagesAppRunning: () => running });
+    expect(adapter.isConnected()).toBe(false);
+    await adapter.setup(makeHostConfig().config);
+    expect(adapter.isConnected()).toBe(true);
+    running = false;
+    expect(adapter.isConnected()).toBe(false);
+    running = true;
+    expect(adapter.isConnected()).toBe(true);
+    await adapter.teardown();
+    expect(adapter.isConnected()).toBe(false);
+  });
+
+  it('caches the Messages.app probe for its TTL', () => {
+    let clock = 0;
+    let calls = 0;
+    let running = true;
+    const probe = createMessagesAppProbe(
+      () => {
+        calls++;
+        return running;
+      },
+      5000,
+      () => clock,
+    );
+    expect(probe()).toBe(true);
+    running = false;
+    clock = 4999;
+    expect(probe()).toBe(true);
+    expect(calls).toBe(1);
+    clock = 5000;
+    expect(probe()).toBe(false);
+    expect(calls).toBe(2);
+  });
 
   it('starts Spectrum with providers and no Photon project', async () => {
     const { sdk, spectrumOpts } = makeLocalSdk();
